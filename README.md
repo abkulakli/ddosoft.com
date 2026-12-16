@@ -16,7 +16,7 @@ Changes are live on page refresh.
 
 ## Deployment
 
-A scheduled GitHub Actions run at 03:00 Türkiye time validates `main` and deploys it to GitHub Pages when it has something new. `gh workflow run deploy.yml --ref main` does it at once. Details are in `CLAUDE.md`.
+While the Pages source is a branch, a merge to `main` is live within minutes: GitHub publishes the branch itself. The workflow in this repo is a nightly check. At 03:00 Türkiye time it validates `main` and deploys it to GitHub Pages again when it has something new. It is not a release gate, so a merge that fails the checks is still published; wait for the pull request checks before merging. `gh workflow run deploy.yml --ref main` runs it at once. Details are in `CLAUDE.md`.
 
 ## License
 

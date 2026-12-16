@@ -346,6 +346,9 @@ class TriggerTests(unittest.TestCase):
             'GitHub can start a scheduled run late',
             'Pull requests only validate and never deploy',
             'deploy from a branch',
+            'which prints legacy',
+            'as soon as a push lands, whatever this workflow does',
+            'A dispatch from any other branch validates only',
             'pages-build-deployment',
             'stops scheduled runs after 60 days',
         ):
@@ -499,6 +502,124 @@ class ChangedJobTests(unittest.TestCase):
 
     def test_given_the_changed_job_when_read_then_it_uses_no_secret(self):
         self.assertNotIn('secrets.', '\n'.join(self.block()))
+
+
+def nonblank(lines):
+    return [l for l in lines if l.strip() != '']
+
+
+class ExactTextTests(unittest.TestCase):
+    """Whole jobs pinned line by line. A key nobody listed (continue-on-error, a step-level if, a `ref:`, another runner, a timeout) fails here, so a job cannot be switched
+    off or pointed at another ref while every shorter check above still passes."""
+
+    def test_given_the_workflow_when_searched_then_no_key_that_hides_a_failure_or_changes_the_runner_or_the_ref_appears_anywhere(self):
+        for word in ('continue-on-error', 'timeout-minutes', 'defaults:', 'self-hosted', 'ref:', 'if: false', 'if: true', 'matrix', 'workflow_call'):
+            self.assertNotIn(word, CODE, word)
+
+    def test_given_the_top_of_the_file_when_read_then_the_default_token_is_exactly_read_only_and_the_concurrency_block_is_exact(self):
+        top = CODE.split('\njobs:')[0].split('\n')
+        at = top.index('permissions:')
+        self.assertEqual(top[at:at + 3], ['permissions:', '  contents: read', ''])
+        at = top.index('concurrency:')
+        self.assertEqual(top[at:at + 3], ['concurrency:', "  group: ddosoft-com-deploy-${{ github.ref == 'refs/heads/main' && 'main' || github.ref }}", '  cancel-in-progress: false'])
+
+    def test_given_the_validate_job_when_read_then_it_is_exactly_these_lines(self):
+        self.assertEqual(nonblank(job_block(CODE, 'validate')), [
+            '    runs-on: ubuntu-latest',
+            '    needs: changed',
+            f'    if: ({RULE}) && {BUILD}',
+            '    permissions:',
+            '      contents: read',
+            '    steps:',
+            '      - name: Checkout',
+            '        uses: actions/checkout@v4',
+            '      - name: Validate site',
+            '        run: python3 scripts/validate-site.py',
+            '      - name: Check the deploy workflow and its change check',
+            '        run: python3 scripts/test-ci.py',
+        ])
+
+    def test_given_the_deploy_job_when_read_then_it_is_exactly_these_lines(self):
+        self.assertEqual(nonblank(job_block(CODE, 'deploy')), [
+            '    needs: [changed, validate]',
+            f'    if: {BUILD} && {MAIN_ONLY}',
+            '    runs-on: ubuntu-latest',
+            '    permissions:',
+            '      contents: read',
+            '      pages: write',
+            '      id-token: write',
+            '    environment:',
+            '      name: github-pages',
+            '      url: ${{ steps.deployment.outputs.page_url }}',
+            '    steps:',
+            '      - name: Checkout',
+            '        uses: actions/checkout@v4',
+            '      - name: Setup Pages',
+            '        uses: actions/configure-pages@v4',
+            '      - name: Upload artifact',
+            '        uses: actions/upload-pages-artifact@v3',
+            '        with:',
+            "          path: '.'",
+            '      - name: Deploy to GitHub Pages',
+            '        id: deployment',
+            '        uses: actions/deploy-pages@v4',
+        ])
+
+    def test_given_the_changed_job_when_read_then_it_is_exactly_these_lines_apart_from_the_pinned_checkout_comment(self):
+        lines = nonblank(job_block(CODE, 'changed'))
+        # actions/checkout v4.4.0, checked against the tag with `gh api repos/actions/checkout/git/matching-refs/tags/v4.4.0`
+        self.assertEqual(lines[8], '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0')
+        lines[8] = '      - uses: actions/checkout@<pinned>'
+        self.assertEqual(lines, [
+            '    runs-on: ubuntu-latest',
+            f'    if: {RULE}',
+            '    permissions:',
+            '      actions: read',
+            '      contents: read',
+            '    outputs:',
+            '      build: ${{ steps.decide.outputs.build }}',
+            '    steps:',
+            '      - uses: actions/checkout@<pinned>',
+            '        with:',
+            '          sparse-checkout: scripts/ci',
+            '          persist-credentials: false',
+            '      - name: Decide whether main has something new',
+            '        id: decide',
+            '        env:',
+            '          GH_TOKEN: ${{ github.token }}',
+            '          GH_REPO: ${{ github.repository }}',
+            '          WORKFLOW_FILE: deploy.yml',
+            '          HEAD_SHA: ${{ github.sha }}',
+            '          EVENT_NAME: ${{ github.event_name }}',
+            '        run: bash scripts/ci/changed-since-last-run.sh',
+        ])
+
+
+class DocumentTests(unittest.TestCase):
+    """The owner reads README.md and CLAUDE.md to learn when a merge goes live, so the sentences that say it are pinned to what the workflow does."""
+    README = (ROOT / 'README.md').read_text(encoding='utf-8')
+    CLAUDE = (ROOT / 'CLAUDE.md').read_text(encoding='utf-8')
+
+    def test_given_the_readme_when_read_then_it_names_the_hour_the_dispatch_command_and_that_the_run_is_not_a_release_gate(self):
+        for sentence in ('At 03:00 Türkiye time', 'gh workflow run deploy.yml --ref main', 'a merge to `main` is live within minutes', 'It is not a release gate'):
+            self.assertIn(sentence, self.README)
+
+    def test_given_claude_md_when_read_then_it_states_the_cron_the_missing_push_trigger_the_pages_source_and_the_draft_rule(self):
+        for sentence in (
+            '(`0 0 * * *`, which is 03:00 Türkiye time',
+            'It has no `push` trigger',
+            'The same command with another `--ref` validates only',
+            'prints `legacy`',
+            'a merge to main is live within minutes',
+            'is not a release gate',
+            'There is no `PATH_FILTER`',
+            'a pull request that is still a draft starts no job',
+            'gh workflow run deploy.yml --ref main',
+            '`gh workflow enable deploy.yml`',
+            '60 days',
+        ):
+            self.assertIn(sentence, self.CLAUDE)
+        self.assertNotIn('`deploy` runs only on push to `main`', self.CLAUDE)
 
 
 class ValidateJobTests(unittest.TestCase):
