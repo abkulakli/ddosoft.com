@@ -28,6 +28,9 @@ SCRIPT = ROOT / 'scripts' / 'ci' / 'changed-since-last-run.sh'
 RAW = WORKFLOW_PATH.read_text(encoding='utf-8')
 CODE = '\n'.join(line for line in RAW.split('\n') if not line.strip().startswith('#'))
 
+# The header comment is hard-wrapped; the sentences it pins are compared with the comment markers and line breaks folded into single spaces
+HEADER = re.sub(r'\s*\n#\s*', ' ', RAW)
+
 RULE = "github.event_name != 'pull_request' || github.event.pull_request.draft == false"
 BUILD = "needs.changed.outputs.build == 'true'"
 MAIN_ONLY = "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'"
@@ -146,6 +149,8 @@ def jobs_of(code):
         if re.match(r'\S', line):
             break
         header = re.match(r'^ {2}([\w-]+):\s*$', line)
+        if line.strip() != '' and re.match(r'^ {1,2}\S', line) and not header:
+            raise AssertionError(f'a line under jobs: that is not a plain job header (a flow-style job, a quoted name or a comment after the name?): {line!r}')
         if header:
             jobs.append({'name': header.group(1), 'condition': None, 'needs': []})
             continue
@@ -352,8 +357,8 @@ class TriggerTests(unittest.TestCase):
             'pages-build-deployment',
             'stops scheduled runs after 60 days',
         ):
-            self.assertIn(sentence, RAW)
-        self.assertIsNone(re.search(r'every push|each push|on a push to main', RAW, re.I), 'the header still says main is deployed on every push')
+            self.assertIn(sentence, HEADER)
+        self.assertIsNone(re.search(r'every push|each push|on a push to main', HEADER, re.I), 'the header still says main is deployed on every push')
 
 
 class JobGatingTests(unittest.TestCase):
@@ -516,10 +521,23 @@ class ExactTextTests(unittest.TestCase):
         for word in ('continue-on-error', 'timeout-minutes', 'defaults:', 'self-hosted', 'ref:', 'if: false', 'if: true', 'matrix', 'workflow_call'):
             self.assertNotIn(word, CODE, word)
 
+    def test_given_the_file_when_read_then_its_top_level_keys_are_exactly_the_ones_pinned(self):
+        # an extra top-level key (env, defaults, run-name) or a job the readers cannot see would sit outside every pinned block
+        self.assertEqual([m.group(1) for m in re.finditer(r'(?m)^([A-Za-z_-]+):', CODE)], ['name', 'on', 'permissions', 'concurrency', 'jobs'])
+        self.assertEqual(CODE.split('\n')[0], 'name: Deploy DDOSoft Website to GitHub Pages')
+
+    def test_given_a_job_the_reader_cannot_parse_when_listed_then_the_reader_raises_instead_of_skipping_it(self):
+        base = 'jobs:\n  a:\n    runs-on: x\n'
+        for extra in ('  b: # note\n    runs-on: x\n', '  b: {runs-on: x}\n', '  "b":\n    runs-on: x\n', ' b:\n    runs-on: x\n'):
+            with self.subTest(extra):
+                with self.assertRaises(AssertionError):
+                    jobs_of(base + extra)
+
     def test_given_the_top_of_the_file_when_read_then_the_default_token_is_exactly_read_only_and_the_concurrency_block_is_exact(self):
         top = CODE.split('\njobs:')[0].split('\n')
         at = top.index('permissions:')
-        self.assertEqual(top[at:at + 3], ['permissions:', '  contents: read', ''])
+        self.assertEqual(top[at:at + 2], ['permissions:', '  contents: read'])
+        self.assertNotRegex(top[at + 2], r'^ ', 'a second permission was added to the default token')
         at = top.index('concurrency:')
         self.assertEqual(top[at:at + 3], ['concurrency:', "  group: ddosoft-com-deploy-${{ github.ref == 'refs/heads/main' && 'main' || github.ref }}", '  cancel-in-progress: false'])
 
@@ -601,7 +619,7 @@ class DocumentTests(unittest.TestCase):
     CLAUDE = (ROOT / 'CLAUDE.md').read_text(encoding='utf-8')
 
     def test_given_the_readme_when_read_then_it_names_the_hour_the_dispatch_command_and_that_the_run_is_not_a_release_gate(self):
-        for sentence in ('At 03:00 Türkiye time', 'gh workflow run deploy.yml --ref main', 'a merge to `main` is live within minutes', 'It is not a release gate'):
+        for sentence in ('At 03:00 Türkiye time', 'gh workflow run deploy.yml --ref main', 'a merge to `main` is live within minutes', 'it is not a release gate'):
             self.assertIn(sentence, self.README)
 
     def test_given_claude_md_when_read_then_it_states_the_cron_the_missing_push_trigger_the_pages_source_and_the_draft_rule(self):
