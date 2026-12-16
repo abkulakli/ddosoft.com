@@ -1,18 +1,67 @@
 name: Deploy DDOSoft Website to GitHub Pages
 
+# Main is checked once a day at 03:00 Türkiye time (00:00 UTC) and deployed only when main has something new since the last successful run of this workflow
+# (scripts/ci/changed-since-last-run.sh). Türkiye is UTC+3 all year, so the cron is `0 0 * * *`. GitHub can start a scheduled run late at busy times.
+# `gh workflow run deploy.yml --ref main` validates and deploys main now. A dispatch from any other branch validates only: the github-pages environment accepts
+# deployments from main alone, so the deploy job is skipped there instead of failing at that gate.
+# Pull requests only validate and never deploy. A pull request that is still a draft starts no job. `types:` replaces GitHub's default list (opened, synchronize,
+# reopened), so all four are named, and ready_for_review is what starts the checks when a draft is marked ready. converted_to_draft is left out on purpose: its skipped
+# run would still join this workflow's concurrency group. A skipped check on a draft is not a pass, and nothing stops a merge while the run that starts at ready is
+# still going (no branch protection), so wait for that run before merging.
+# Pages source: this repository's Pages settings are deploy from a branch (check `gh api repos/abkulakli/ddosoft.com/pages --jq .build_type`, which prints legacy).
+# GitHub's own pages-build-deployment run then publishes the files of main as soon as a push lands, whatever this workflow does; the deploy job below publishes the same
+# files a second time. A public repository also stops scheduled runs after 60 days with no repository activity: `gh workflow enable deploy.yml` starts them again.
 on:
-  push:
-    branches: [ main ]
+  schedule:
+    - cron: '0 0 * * *'
   pull_request:
     branches: [ main ]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Runs on main (the schedule and a dispatch on main) are serialised, never cancelled: the `changed` job of one run must read the last success only after the run
+# before it has finished.
+concurrency:
+  group: ddosoft-com-deploy-${{ github.ref == 'refs/heads/main' && 'main' || github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  # Decides whether there is anything new. Every event but a schedule builds; a schedule builds only when main is ahead of the last successful run.
+  changed:
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - name: Decide whether main has something new
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WORKFLOW_FILE: deploy.yml
+          HEAD_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: bash scripts/ci/changed-since-last-run.sh
+
   # Runs on pull requests and on main. Deployment is a separate job because the
   # github-pages environment only accepts deployments from the default branch —
   # running the deploy job on a pull request fails at the environment gate
   # before any step executes, which is what used to make every PR red.
   validate:
     runs-on: ubuntu-latest
+    needs: changed
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.changed.outputs.build == 'true'
 
     permissions:
       contents: read
@@ -24,9 +73,12 @@ jobs:
       - name: Validate site
         run: python3 scripts/validate-site.py
 
+      - name: Check the deploy workflow and its change check
+        run: python3 scripts/test-ci.py
+
   deploy:
-    needs: validate
-    if: github.event_name == 'push'
+    needs: [changed, validate]
+    if: needs.changed.outputs.build == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
 
     permissions:
