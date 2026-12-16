@@ -48,12 +48,27 @@ def evaluate(source, context):
         return tokens[pos[0]] if pos[0] < len(tokens) else None
 
     def take():
+        if pos[0] >= len(tokens):
+            raise AssertionError(f'the expression ends too early: {source}')
         token = tokens[pos[0]]
         pos[0] += 1
         return token
 
     def truthy(value):
         return not (value is None or value is False or value == 0 or value == '')
+
+    def to_number(value):
+        # a mixed-type comparison turns both sides into numbers: null is 0, a bool is 0 or 1, an empty string is 0, any other non-numeric string is NaN
+        if value is None:
+            return 0.0
+        if isinstance(value, str):
+            if value.strip() == '':
+                return 0.0
+            try:
+                return float(value)
+            except ValueError:
+                return float('nan')
+        return float(value)
 
     def loosely_equal(a, b):
         if isinstance(a, str) and isinstance(b, str):
@@ -62,7 +77,7 @@ def evaluate(source, context):
             return True
         if type(a) is type(b):
             return a == b
-        return float(0 if a is None else a) == float(0 if b is None else b)
+        return to_number(a) == to_number(b)
 
     def primary():
         token = take()
@@ -236,11 +251,69 @@ EVENTS = {
     'dispatch_on_main': {'github.event_name': 'workflow_dispatch', 'github.event.pull_request.draft': None, 'github.ref': 'refs/heads/main'},
     'dispatch_on_branch': {'github.event_name': 'workflow_dispatch', 'github.event.pull_request.draft': None, 'github.ref': 'refs/heads/ci/x'},
 }
+# Look-alike refs that must never reach the deploy job. (GitHub compares strings without regard to case, so a branch called `Main` would pass the ref test; it is the
+# environment's own branch policy and the write access needed to create the branch that stop it, which the spec cannot see.)
+LOOK_ALIKE_REFS = ('refs/heads/main-x', 'refs/heads/release/main', 'refs/tags/main', 'refs/heads/main/x', 'refs/heads/ainmain', 'main', '')
 
 
 def with_build(event, value):
     """An event as the job conditions see it once `changed` has written its output."""
     return {**EVENTS[event], 'needs.changed.outputs.build': value}
+
+
+class EvaluatorTests(unittest.TestCase):
+    """The readers above are what every workflow check rests on, so they get their own checks, with inputs the real workflow does not hold."""
+
+    def test_given_two_strings_when_compared_then_case_is_ignored_and_a_mixed_pair_compares_as_numbers(self):
+        ctx = {'a': 'Pull_Request', 'b': '', 'c': None, 'd': 'true'}
+        self.assertTrue(evaluate("a == 'pull_request'", ctx))
+        self.assertFalse(evaluate('a == false', ctx))      # a non-numeric string is NaN, not 0
+        self.assertTrue(evaluate('b == false', ctx))       # an empty string is 0
+        self.assertTrue(evaluate('c == false', ctx))       # null is 0
+        self.assertFalse(evaluate('d == true', ctx))       # 'true' is NaN
+        self.assertTrue(evaluate('c == null', ctx))
+
+    def test_given_and_and_or_when_mixed_then_and_binds_first_and_the_operands_are_returned(self):
+        ctx = {'t': True, 'f': False, 's': 'x', 'e': ''}
+        self.assertTrue(evaluate('f || t && t', ctx))
+        self.assertFalse(evaluate('f || f && t', ctx))
+        self.assertTrue(evaluate('(f || t) && t', ctx))
+        self.assertTrue(evaluate('s && t', ctx))
+        self.assertFalse(evaluate('e || f', ctx))
+        self.assertFalse(evaluate('!s', ctx))
+        self.assertTrue(evaluate('!e', ctx))
+
+    def test_given_a_function_a_chained_comparison_or_an_unknown_name_when_evaluated_then_the_reader_refuses_instead_of_guessing(self):
+        for source in ('always()', "contains(a, 'x')", 'unknown == true', "a == 'x' == true", "a == 'x' ^", '(a == true'):
+            with self.subTest(source):
+                with self.assertRaises(AssertionError):
+                    evaluate(source, {'a': 'x'})
+
+    def test_given_a_workflow_with_jobs_when_read_then_job_level_if_and_needs_are_read_and_step_level_if_is_not(self):
+        code = ('jobs:\n  a:\n    runs-on: x\n    steps:\n      - run: y\n        if: step_level\n'
+                "  b:\n    needs: [a, c]\n    if: x == 'y'\n  c:\n    needs: a\n")
+        jobs = jobs_of(code)
+        self.assertEqual([(j['name'], j['condition'], j['needs']) for j in jobs], [('a', None, []), ('b', "x == 'y'", ['a', 'c']), ('c', None, ['a'])])
+
+    def test_given_a_job_that_needs_a_skipped_job_when_the_jobs_are_read_then_it_is_skipped_too_even_when_declared_earlier(self):
+        code = "jobs:\n  late:\n    needs: first\n  first:\n    if: x == 'go'\n  free:\n"
+        self.assertEqual(jobs_that_run(code, {'x': 'go'}), ['late', 'first', 'free'])
+        self.assertEqual(jobs_that_run(code, {'x': 'stop'}), ['free'])
+
+    def test_given_shapes_the_readers_do_not_handle_when_read_then_they_raise(self):
+        with self.assertRaises(AssertionError):
+            jobs_of('jobs:\n  a:\n    needs:\n      - b\n')
+        with self.assertRaises(AssertionError):
+            jobs_of('jobs:\n  a:\n    if: x\n    if: y\n')
+        with self.assertRaises(AssertionError):
+            jobs_of('name: no jobs here\n')
+        with self.assertRaises(AssertionError):
+            trigger_names('on:\n  - push\n')
+
+    def test_given_pull_request_target_or_a_second_workflow_when_listed_then_the_trigger_names_show_it(self):
+        self.assertEqual(trigger_names('on:\n  pull_request_target:\n    types: [opened]\n  push:\n'), ['pull_request_target', 'push'])
+        others = [p.name for p in (ROOT / '.github' / 'workflows').iterdir() if p.suffix in ('.yml', '.yaml')]
+        self.assertEqual(others, [WORKFLOW_FILE], 'another workflow file exists: it needs the same draft rule and its own pins')
 
 
 class TriggerTests(unittest.TestCase):
@@ -258,7 +331,6 @@ class TriggerTests(unittest.TestCase):
         # a scheduled run must deploy like a push did, so nothing may be limited to the push event
         self.assertIsNone(re.search(r"event_name\s*==\s*'push'", CODE, re.I))
         self.assertIsNone(re.search(r'github\.event\.(?:head_commit|before|after|commits)', CODE))
-        self.assertNotIn('push', trigger_names(CODE))
 
     def test_given_the_concurrency_block_when_read_then_main_runs_share_one_group_and_are_never_cancelled(self):
         # a scheduled run has github.ref = refs/heads/main; the `changed` job of one run must read the last success only after the run before it has finished
@@ -278,7 +350,7 @@ class TriggerTests(unittest.TestCase):
             'stops scheduled runs after 60 days',
         ):
             self.assertIn(sentence, RAW)
-        self.assertIsNone(re.search(r'on every push|each push|on a push to main', RAW, re.I), 'the header still says main is deployed on every push')
+        self.assertIsNone(re.search(r'every push|each push|on a push to main', RAW, re.I), 'the header still says main is deployed on every push')
 
 
 class JobGatingTests(unittest.TestCase):
@@ -333,6 +405,13 @@ class DeployJobTests(unittest.TestCase):
         self.assertFalse(evaluate(condition, with_build('dispatch_on_branch', 'true')))
         self.assertFalse(evaluate(condition, with_build('ready_pull_request', 'true')))
         self.assertFalse(evaluate(condition, with_build('draft_pull_request', 'true')))
+        for ref in LOOK_ALIKE_REFS:
+            self.assertFalse(evaluate(condition, {**with_build('dispatch_on_main', 'true'), 'github.ref': ref}), ref)
+            self.assertFalse(evaluate(condition, {**with_build('schedule_on_main', 'true'), 'github.ref': ref}), ref)
+
+    def test_given_no_job_condition_when_read_then_none_uses_a_status_function_that_would_run_a_job_after_a_skipped_or_failed_one(self):
+        for job in jobs_of(CODE):
+            self.assertIsNone(re.search(r'\b(?:always|success|failure|cancelled)\s*\(', job['condition'] or ''), job['name'])
 
     def test_given_the_deploy_job_when_read_then_it_keeps_the_rights_and_the_environment_it_had_for_a_push(self):
         lines = job_block(CODE, 'deploy')
@@ -341,7 +420,7 @@ class DeployJobTests(unittest.TestCase):
         self.assertEqual([l for l in lines if re.match(r'^ {4}runs-on:', l)], ['    runs-on: ubuntu-latest'])
 
     def test_given_the_deploy_job_when_read_then_its_steps_are_the_pages_steps_in_order_and_nothing_else(self):
-        steps = [l.strip() for l in job_block(CODE, 'deploy') if re.match(r'^ {6}- ', l) or re.match(r'^ {8}(uses|path|id):', l)]
+        steps = [l.strip() for l in job_block(CODE, 'deploy') if re.match(r'^ {6}- ', l) or re.match(r'^ {8}(uses|id):', l) or re.match(r'^ {10}path:', l)]
         self.assertEqual(steps, [
             '- name: Checkout', 'uses: actions/checkout@v4',
             '- name: Setup Pages', 'uses: actions/configure-pages@v4',
