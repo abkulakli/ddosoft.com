@@ -16,7 +16,7 @@ Changes are live on page refresh.
 
 ## Deployment
 
-Push to `main` → GitHub Actions deploys to GitHub Pages automatically.
+A scheduled GitHub Actions run at 03:00 Türkiye time validates `main` and deploys it to GitHub Pages when it has something new. `gh workflow run deploy.yml --ref main` does it at once. Details are in `CLAUDE.md`.
 
 ## License
 
