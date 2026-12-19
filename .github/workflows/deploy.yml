@@ -1,4 +1,4 @@
-name: Deploy DDOSoft Website to GitHub Pages
+name: Validate DDOSoft Website
 
 on:
   push:
@@ -7,10 +7,8 @@ on:
     branches: [ main ]
 
 jobs:
-  # Runs on pull requests and on main. Deployment is a separate job because the
-  # github-pages environment only accepts deployments from the default branch —
-  # running the deploy job on a pull request fails at the environment gate
-  # before any step executes, which is what used to make every PR red.
+  # Publishing is not done here. GitHub Pages is set to build from the root of main, so it publishes every push on its own
+  # ("pages build and deployment"). A deploy job in this workflow published the same files a second time.
   validate:
     runs-on: ubuntu-latest
 
@@ -23,33 +21,3 @@ jobs:
 
       - name: Validate site
         run: python3 scripts/validate-site.py
-
-  deploy:
-    needs: validate
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v4
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: '.'
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4

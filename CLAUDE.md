@@ -33,7 +33,7 @@ No install, build, or compile step. Changes are live on page refresh.
 
 **Validation**: `python3 scripts/validate-site.py` — stdlib only, no install. Checks HTML nesting, language-file validity, that every `data-lang-key` / `data-lang-href` exists in **both** language files, that relative links and assets resolve, that the Google tag is in every page, that no removed quantitative claim has crept back, and that the sitemap covers every top-level page and lists no page whose file is gone. Run it before pushing; it is the only safety net this repo has.
 
-**Deployment**: `.github/workflows/deploy.yml` has two jobs. `validate` runs the script on pull requests and on `main`. `deploy` runs only on push to `main` (`if: github.event_name == 'push'`) because the `github-pages` environment rejects deployments from non-default branches — a deploy job triggered by a pull request fails at the environment gate before any step runs. `.nojekyll` prevents Jekyll processing. `CNAME` sets the custom domain.
+**Deployment**: GitHub Pages is set to publish the root of `main`, so every push to `main` goes live through GitHub's own "pages build and deployment" run. `.github/workflows/deploy.yml` only runs the validation script, on pull requests and on `main`; it publishes nothing, so a red run does not stop a publish: merge only when the pull request's `validate` check is green. Do not add a deploy job back while the Pages source is the branch, because the two publish the same files. `.nojekyll` prevents Jekyll processing. `CNAME` sets the custom domain.
 
 ## Git Workflow
 
