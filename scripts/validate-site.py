@@ -2,7 +2,7 @@
 """Static checks for the DDOSoft site.
 
 There is no build step and no test framework here, so this script is the whole
-safety net. It runs on pull requests and before every deploy, and uses only the
+safety net. It runs on pull requests and on main, and uses only the
 standard library so it needs no install step.
 
 Each check returns a list of problem strings. Any problem fails the run.

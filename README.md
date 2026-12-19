@@ -16,7 +16,7 @@ Changes are live on page refresh.
 
 ## Deployment
 
-Push to `main` → GitHub Actions deploys to GitHub Pages automatically.
+Push to `main` → GitHub Pages publishes it. GitHub Actions only runs the validation script.
 
 ## License
 
