@@ -1,4 +1,4 @@
-name: Validate DDOSoft Website
+name: Validate and deploy DDOSoft Website
 
 on:
   push:
@@ -7,8 +7,6 @@ on:
     branches: [ main ]
 
 jobs:
-  # Publishing is not done here. GitHub Pages is set to build from the root of main, so it publishes every push on its own
-  # ("pages build and deployment"). A deploy job in this workflow published the same files a second time.
   validate:
     runs-on: ubuntu-latest
 
@@ -21,3 +19,44 @@ jobs:
 
       - name: Validate site
         run: python3 scripts/validate-site.py
+
+  # The site is published here and only after `validate` passed. That holds while the Pages source of the repo is
+  # "GitHub Actions"; with the branch as the source, GitHub publishes every push on its own.
+  deploy:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    # Two quick merges publish one after the other, and a deployment that has started is not cut off.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Everything in the repo is part of the site except the files listed here, so a new page or image needs no change.
+      - name: Collect the site's files
+        run: |
+          mkdir _site
+          git archive HEAD -- . ':!/.github' ':!/.gitignore' ':!/scripts' ':!/CLAUDE.md' ':!/README.md' | tar -x -C _site
+          test -s _site/index.html
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+      - name: Publish the site
+        id: deployment
+        uses: actions/deploy-pages@v5
